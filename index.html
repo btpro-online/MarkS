@@ -1574,6 +1574,7 @@ h3.ph {
 :root[data-theme='dark'] .hcard[data-sh] { --ac-t: #fff; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme='light']) .hcard[data-sh] { --ac-t: #fff; } }
 .hnew { border-top: 6px solid var(--ink); }
+.sykv { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; padding: 6px 0; }
 .syncbar { display: flex; align-items: center; gap: 10px; width: 100%; margin: 4px 0 96px; padding: 12px 14px; border: 1px solid var(--line); border-left: 6px solid var(--ink); border-radius: 14px; background: var(--card); color: var(--ink); text-align: left; min-height: 52px; }
 .syncbar b { font-size: 15px; }
 .syncbar span { margin-left: auto; font-size: 11.5px; opacity: .7; text-align: right; }
@@ -4470,7 +4471,7 @@ function renderPhoto(sheetImg, cfg, marks, o) {
     }
   }
   /* ---------- Danh sách chấm (các đợt) ---------- */
-  const SYNC = { c: LS.get('omr.sync', null) || { url: '', tok: '', img: true, auto: false }, busy: false, msg: '', err: false, t: null, rep: false, last: LS.get('omr.sync.last', 0) };
+  const SYNC = { c: LS.get('omr.sync', null) || { url: '', tok: '', img: true }, busy: false, msg: '', err: false, t: null, rep: false, off: false, ran: 0, hash: LS.get('omr.sync.hash', ''), last: LS.get('omr.sync.last', 0) };
   let lists = LS.get('omr.lists', null);
   if (!lists || !Array.isArray(lists.items) || !lists.items.length)
     lists = { items: [{ id: 'l1', name: 'Đợt 1' }], active: 'l1' };
@@ -9931,7 +9932,7 @@ function renderPhoto(sheetImg, cfg, marks, o) {
       return;
     }
     h +=
-      '<div class="home-head"><h2>Các đợt chấm</h2><p class="hint">Mỗi đợt có phiếu, đáp án, danh sách lớp và kết quả riêng. Chạm vào một đợt để mở, hoặc bấm dấu + để tạo đợt mới. Mọi thắc mắc xin liên hệ: Lê Hoài Sơn -  Huế  - 0914114008</p></div><div class="hlist">';
+      '<div class="home-head"><h2>Các đợt chấm</h2><p class="hint">Mỗi đợt có phiếu, đáp án, danh sách lớp và kết quả riêng. Chạm vào một đợt để mở, hoặc bấm dấu + để tạo đợt mới. Mọi thắc mắc xin liên hệ: Lê Hoài Sơn - Huế - 0914114008</p></div><div class="hlist">';
     lists.items
       .slice()
       .sort(function (a, b) {
@@ -10132,7 +10133,6 @@ function renderPhoto(sheetImg, cfg, marks, o) {
     }
   }
   function syncBusy(b) {
-    SYNC.busy = b;
     $$('.syncbtn').forEach(function (x) {
       x.disabled = b;
     });
@@ -10280,57 +10280,56 @@ function renderPhoto(sheetImg, cfg, marks, o) {
     }
     return n;
   }
-  async function syncPush(auto) {
-    if (SYNC.busy) return;
-    if (!syncOk()) {
-      if (!auto) syncMsg('Hãy nhập địa chỉ Apps Script (kết thúc /exec) và mật khẩu.', true);
-      return;
-    }
-    syncBusy(true);
-    try {
-      syncMsg('Đang lưu lên Google Sheet…');
-      const data = JSON.stringify({ v: 1, savedAt: Date.now(), lists: lists, results: results });
-      await syncCall({ action: 'save', data: data, tables: syncTables() });
-      let ni = 0;
-      if (SYNC.c.img) ni = await syncImages(true);
-      SYNC.last = Date.now();
-      LS.set('omr.sync.last', SYNC.last);
-      syncMsg('Đã lưu ' + results.length + ' bài, ' + lists.items.length + ' đợt' + (SYNC.c.img ? ', ' + ni + ' ảnh mới' : '') + ' lúc ' + new Date().toLocaleTimeString('vi-VN') + '.');
-    } catch (e) {
-      syncErr(e);
-    }
-    syncBusy(false);
+  function syncHash(t) {
+    let h = 5381;
+    for (let i = 0; i < t.length; i++) h = ((h << 5) + h + t.charCodeAt(i)) | 0;
+    return t.length + ':' + h;
   }
-  async function syncPull(replace) {
-    if (SYNC.busy) return;
-    if (!syncOk()) {
-      syncMsg('Hãy nhập địa chỉ Apps Script (kết thúc /exec) và mật khẩu.', true);
-      return;
-    }
+  function syncKnown() {
+    const k = LS.get('omr.sync.known', null) || {};
+    return { r: new Set(k.r || []), l: new Set(k.l || []) };
+  }
+  function syncBar() {
+    const e = $('#syOpen span');
+    if (e) e.textContent = syncStatus();
+  }
+  function syncStatus() {
+    if (!syncOk()) return 'Chưa kết nối';
+    if (SYNC.busy) return 'Đang đồng bộ…';
+    if (SYNC.err) return 'Lỗi, chạm để xem';
+    return SYNC.last ? 'Đã đồng bộ ' + new Date(SYNC.last).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) + ' ' + new Date(SYNC.last).toLocaleDateString('vi-VN') : 'Đã kết nối';
+  }
+  /* Đồng bộ hai chiều tự động: lấy bản online về gộp (theo mã bài), rồi đẩy bản đã gộp lên.
+     Bài hoặc đợt đã xoá trên máy này (có trong lần đồng bộ trước nhưng nay không còn) không bị kéo lại. */
+  async function syncRun(force) {
+    if (SYNC.busy || !syncOk() || navigator.onLine === false) return;
+    if (!force && Date.now() - (SYNC.ran || 0) < 15000) return;
+    SYNC.ran = Date.now();
+    SYNC.busy = true;
     syncBusy(true);
+    syncBar();
     try {
-      syncMsg('Đang tải dữ liệu từ Google Sheet…');
+      syncMsg('Đang đồng bộ…');
       const j = await syncCall({ action: 'load' });
-      if (!j.data) {
-        syncMsg('Trên Google Sheet chưa có dữ liệu. Hãy lưu lên trước.', true);
-        syncBusy(false);
-        return;
+      let R = null;
+      if (j.data) {
+        try {
+          R = JSON.parse(j.data);
+        } catch (e) {
+          throw new Error('Dữ liệu online bị hỏng, chưa thay đổi gì.');
+        }
+        if (!R || !R.lists || !Array.isArray(R.lists.items) || !Array.isArray(R.results)) throw new Error('Dữ liệu online không đúng định dạng.');
       }
-      const s = JSON.parse(j.data);
-      if (!s || !s.lists || !Array.isArray(s.lists.items) || !s.lists.items.length || !Array.isArray(s.results)) throw new Error('Dữ liệu online không đúng định dạng.');
+      const K = syncKnown();
       let addL = 0,
         addR = 0;
-      if (replace) {
-        lists = s.lists;
-        results = s.results;
-        addL = lists.items.length;
-        addR = results.length;
-      } else {
-        s.lists.items.forEach(function (l) {
+      if (R) {
+        R.lists.items.forEach(function (l) {
           const i = lists.items.findIndex(function (x) {
             return x.id === l.id;
           });
           if (i < 0) {
+            if (K.l.has(l.id)) return;
             lists.items.push(l);
             addL++;
           } else {
@@ -10341,11 +10340,12 @@ function renderPhoto(sheetImg, cfg, marks, o) {
                 }) &&
                 !(x.students || []).length &&
                 !listStat(x).vers;
-            if (empty) {
+            if (empty && !K.l.has(x.id)) {
               lists.items[i] = l;
               addL++;
             } else if (!(x.students || []).length && (l.students || []).length) {
               x.students = l.students;
+              addL++;
             }
           }
         });
@@ -10354,70 +10354,107 @@ function renderPhoto(sheetImg, cfg, marks, o) {
             return r.id;
           })
         );
-        s.results.forEach(function (r) {
-          if (!have.has(r.id)) {
+        R.results.forEach(function (r) {
+          if (!have.has(r.id) && !K.r.has(r.id)) {
             results.push(r);
             addR++;
           }
         });
+        if (addL || addR) {
+          if (
+            !lists.items.some(function (l) {
+              return l.id === lists.active;
+            })
+          )
+            lists.active = lists.items[0].id;
+          saveLists();
+          saveResults();
+        }
       }
-      if (
-        !lists.items.some(function (l) {
-          return l.id === lists.active;
-        })
-      )
-        lists.active = lists.items[0].id;
-      saveLists();
-      saveResults();
-      applyList(lists.active);
+      const data = JSON.stringify({ v: 1, savedAt: Date.now(), lists: lists, results: results }),
+        cmp = JSON.stringify({ v: 1, lists: lists, results: results }),
+        hs = syncHash(cmp);
+      if (hs !== SYNC.hash || addL || addR || !R) {
+        syncMsg('Đang lưu lên Google Sheet…');
+        await syncCall({ action: 'save', data: data, tables: syncTables() });
+        SYNC.hash = hs;
+        LS.set('omr.sync.hash', hs);
+      }
       let ni = 0;
-      if (SYNC.c.img) ni = await syncImages(false);
-      renderHome();
-      syncMsg('Đã tải về: thêm ' + addL + ' đợt, ' + addR + ' bài' + (SYNC.c.img ? ', ' + ni + ' ảnh' : '') + '.');
+      if (SYNC.c.img) {
+        ni += await syncImages(true);
+        ni += await syncImages(false);
+      }
+      LS.set('omr.sync.known', {
+        r: results.map(function (r) {
+          return r.id;
+        }),
+        l: lists.items.map(function (l) {
+          return l.id;
+        })
+      });
+      SYNC.last = Date.now();
+      LS.set('omr.sync.last', SYNC.last);
+      SYNC.err = false;
+      syncMsg('Đã đồng bộ ' + results.length + ' bài, ' + lists.items.length + ' đợt' + (addR || addL ? ' (nhận thêm ' + addL + ' đợt, ' + addR + ' bài)' : '') + (ni ? ', ' + ni + ' ảnh' : '') + '.');
+      if (addL || addR) {
+        if (homeUI && document.body.classList.contains('in-home')) renderHome();
+        else {
+          try {
+            if (tab === 'res') renderResBody();
+          } catch (e) {
+            /* bỏ qua */
+          }
+        }
+      }
     } catch (e) {
       syncErr(e);
     }
+    SYNC.busy = false;
     syncBusy(false);
+    syncBar();
   }
-  /* Tự lưu: chờ 20 giây sau thay đổi cuối rồi lưu nếu có mạng. */
+  /* Tự đồng bộ: 20 giây sau thay đổi cuối, khi mở ứng dụng, khi có mạng lại, khi quay lại ứng dụng. */
   function syncSoon() {
-    if (!SYNC.c.auto || !syncOk()) return;
+    if (SYNC.busy || !syncOk()) return;
     clearTimeout(SYNC.t);
     SYNC.t = setTimeout(function () {
-      if (navigator.onLine !== false) syncPush(true);
+      syncRun(true);
     }, 20000);
+  }
+  window.addEventListener('online', function () {
+    setTimeout(syncRun, 1500);
+  });
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) setTimeout(syncRun, 1500);
+  });
+  setTimeout(syncRun, 4000);
+  function syncBarHTML() {
+    return '<button type="button" class="syncbar" id="syOpen"><b>☁ Sao lưu online</b><span>' + esc(syncStatus()) + '</span></button>';
   }
   function syncCardHTML() {
     const ok = syncOk();
-    return (
-      '<div class="synccard"><div class="symh"><b>Sao lưu online</b><button type="button" class="btn small ghost" id="syClose">Đóng</button></div><p class="hint">Lưu toàn bộ đợt chấm, đáp án, danh sách lớp và kết quả lên Google Sheet của bạn (mỗi đợt một trang, xem được trên máy tính). Hướng dẫn cài đặt nằm trong file Code.gs.</p>' +
-      '<label class="lbl" for="syUrl">Địa chỉ Apps Script (kết thúc bằng /exec)</label><input id="syUrl" inputmode="url" autocomplete="off" placeholder="https://script.google.com/macros/s/…/exec" value="' +
-      esc(SYNC.c.url) +
-      '">' +
-      '<label class="lbl" for="syTok">Mật khẩu</label><input id="syTok" type="password" autocomplete="off" value="' +
-      esc(SYNC.c.tok) +
-      '">' +
-      '<label class="chk"><input type="checkbox" id="syImg"' +
-      (SYNC.c.img ? ' checked' : '') +
-      '> Kèm ảnh bài thi (lưu vào Google Drive)</label>' +
-      '<label class="chk"><input type="checkbox" id="syAuto"' +
-      (SYNC.c.auto ? ' checked' : '') +
-      '> Tự lưu khi có mạng (20 giây sau thay đổi cuối)</label>' +
-      '<div class="actions"><button type="button" class="btn primary syncbtn" id="syPush">Lưu lên Google Sheet</button><button type="button" class="btn syncbtn" id="syPull">Tải từ Google Sheet</button></div>' +
-      '<div class="actions"><button type="button" class="btn small ghost syncbtn" id="syRep">Thay toàn bộ máy này bằng bản online</button></div><div id="syncMsg" class="syncmsg' +
-      (SYNC.err ? ' err' : '') +
-      '">' +
-      esc(SYNC.msg) +
-      '</div><p class="hint">“Lưu” ghi đè bản online bằng dữ liệu máy này. “Tải” chỉ bổ sung đợt và bài còn thiếu, không xoá gì trên máy.</p></div>'
-    );
-  }
-  function syncBarHTML() {
-    const ok = syncOk();
-    return (
-      '<button type="button" class="syncbar" id="syOpen"><b>☁ Sao lưu online</b><span>' +
-      (ok ? (SYNC.last ? 'Lần cuối ' + new Date(SYNC.last).toLocaleString('vi-VN') : 'Đã cấu hình') : 'Chưa cấu hình') +
-      '</span></button>'
-    );
+    let h = '<div class="synccard"><div class="symh"><b>Sao lưu online</b><button type="button" class="btn small ghost" id="syClose">Đóng</button></div>';
+    if (!ok) {
+      h +=
+        '<p class="hint">Kết nối Google Sheet của bạn một lần. Sau đó ứng dụng tự lưu và tự cập nhật dữ liệu, không cần bấm gì thêm. Hướng dẫn cài đặt nằm trong file Code.gs.</p>' +
+        '<label class="lbl" for="syUrl">Địa chỉ Apps Script (kết thúc bằng /exec)</label><input id="syUrl" inputmode="url" autocomplete="off" placeholder="https://script.google.com/macros/s/…/exec" value="' +
+        esc(SYNC.c.url) +
+        '"><label class="lbl" for="syTok">Mật khẩu</label><input id="syTok" type="password" autocomplete="off" value="' +
+        esc(SYNC.c.tok) +
+        '"><label class="chk"><input type="checkbox" id="syImg"' +
+        (SYNC.c.img ? ' checked' : '') +
+        '> Kèm ảnh bài thi (lưu vào Google Drive)</label><div class="actions"><button type="button" class="btn primary syncbtn" id="syConn">Kết nối và đồng bộ</button></div>';
+    } else {
+      h +=
+        '<p class="hint">Đã kết nối. Ứng dụng tự đồng bộ hai chiều: bài mới được lưu lên Google Sheet và dữ liệu có trên Sheet mà máy chưa có sẽ tự tải về.</p>' +
+        '<div class="sykv"><span>Địa chỉ</span><b>…' +
+        esc(SYNC.c.url.slice(-22)) +
+        '</b></div><label class="chk"><input type="checkbox" id="syImg"' +
+        (SYNC.c.img ? ' checked' : '') +
+        '> Kèm ảnh bài thi</label><div class="actions"><button type="button" class="btn primary syncbtn" id="syNow">Đồng bộ ngay</button></div><div class="actions"><button type="button" class="btn small ghost danger" id="syOff">Ngắt kết nối</button></div>';
+    }
+    return h + '<div id="syncMsg" class="syncmsg' + (SYNC.err ? ' err' : '') + '">' + esc(SYNC.msg) + '</div></div>';
   }
   function syncOpen() {
     let m = $('#syModal');
@@ -10425,68 +10462,84 @@ function renderPhoto(sheetImg, cfg, marks, o) {
     m = document.createElement('div');
     m.className = 'symodal';
     m.id = 'syModal';
-    m.innerHTML = syncCardHTML();
     document.body.appendChild(m);
+    const draw = function () {
+      m.innerHTML = syncCardHTML();
+      syncBind(m, draw, close);
+    };
     const close = function () {
       m.remove();
-      renderHome();
+      if (document.body.classList.contains('in-home')) renderHome();
     };
     m.onclick = function (e) {
       if (e.target === m) close();
     };
-    m.querySelector('#syClose').onclick = close;
-    syncBind(m);
+    draw();
   }
-  function syncBind(host) {
+  function syncBind(m, draw, close) {
     const g = function (id) {
-      return host.querySelector(id);
+      return m.querySelector(id);
     };
-    if (!g('#syUrl')) return;
-    g('#syUrl').onchange = function () {
-      SYNC.c.url = this.value.trim();
-      syncSaveCfg();
-    };
-    g('#syTok').onchange = function () {
-      SYNC.c.tok = this.value;
-      syncSaveCfg();
-    };
+    g('#syClose').onclick = close;
     g('#syImg').onchange = function () {
       SYNC.c.img = this.checked;
       syncSaveCfg();
     };
-    g('#syAuto').onchange = function () {
-      SYNC.c.auto = this.checked;
-      syncSaveCfg();
-      syncSoon();
-    };
-    const grab = function () {
-      SYNC.c.url = g('#syUrl').value.trim();
-      SYNC.c.tok = g('#syTok').value;
-      syncSaveCfg();
-    };
-    g('#syPush').onclick = function () {
-      grab();
-      syncPush(false);
-    };
-    g('#syPull').onclick = function () {
-      grab();
-      syncPull(false);
-    };
-    g('#syRep').onclick = function () {
-      grab();
-      if (!SYNC.rep) {
-        SYNC.rep = true;
-        this.textContent = 'Chạm lần nữa: thay toàn bộ bằng bản online';
-        setTimeout(function () {
-          SYNC.rep = false;
-          const b = $('#syRep');
-          if (b) b.textContent = 'Thay toàn bộ máy này bằng bản online';
-        }, 4000);
-        return;
-      }
-      SYNC.rep = false;
-      syncPull(true);
-    };
+    if (g('#syConn'))
+      g('#syConn').onclick = async function () {
+        SYNC.c.url = g('#syUrl').value.trim();
+        SYNC.c.tok = g('#syTok').value;
+        if (!syncOk()) {
+          syncMsg('Hãy nhập địa chỉ Apps Script (kết thúc /exec) và mật khẩu.', true);
+          return;
+        }
+        syncBusy(true);
+        syncMsg('Đang kết nối…');
+        try {
+          await syncCall({ action: 'ping' });
+        } catch (e) {
+          syncBusy(false);
+          syncErr(e);
+          return;
+        }
+        syncBusy(false);
+        syncSaveCfg();
+        LS.set('omr.sync.known', { r: [], l: [] });
+        SYNC.hash = '';
+        SYNC.err = false;
+        draw();
+        await syncRun(true);
+        const mm = $('#syncMsg');
+        if (mm) {
+          mm.textContent = SYNC.msg;
+          mm.className = 'syncmsg' + (SYNC.err ? ' err' : '');
+        }
+      };
+    if (g('#syNow'))
+      g('#syNow').onclick = function () {
+        syncRun(true);
+      };
+    if (g('#syOff'))
+      g('#syOff').onclick = function () {
+        if (!SYNC.off) {
+          SYNC.off = true;
+          this.textContent = 'Chạm lần nữa để ngắt (dữ liệu trên máy và trên Sheet vẫn giữ)';
+          setTimeout(function () {
+            SYNC.off = false;
+            const b = $('#syOff');
+            if (b) b.textContent = 'Ngắt kết nối';
+          }, 4000);
+          return;
+        }
+        SYNC.off = false;
+        SYNC.c.url = '';
+        SYNC.c.tok = '';
+        syncSaveCfg();
+        LS.set('omr.sync.known', { r: [], l: [] });
+        SYNC.msg = '';
+        SYNC.err = false;
+        draw();
+      };
   }
   function showHome() {
     document.body.classList.add('in-home');
