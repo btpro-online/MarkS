@@ -1574,7 +1574,8 @@ h3.ph {
 :root[data-theme='dark'] .hcard[data-sh] { --ac-t: #fff; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme='light']) .hcard[data-sh] { --ac-t: #fff; } }
 .hnew { border-top: 6px solid var(--ink); }
-.sykv { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; padding: 6px 0; }
+.sykv { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 13px; padding: 6px 0; }
+.sykv b { margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .syncbar { display: flex; align-items: center; gap: 10px; width: 100%; margin: 4px 0 96px; padding: 12px 14px; border: 1px solid var(--line); border-left: 6px solid var(--ink); border-radius: 14px; background: var(--card); color: var(--ink); text-align: left; min-height: 52px; }
 .syncbar b { font-size: 15px; }
 .syncbar span { margin-left: auto; font-size: 11.5px; opacity: .7; text-align: right; }
@@ -10332,7 +10333,8 @@ function renderPhoto(sheetImg, cfg, marks, o) {
   }
   /* Đồng bộ hai chiều tự động: lấy bản online về gộp (theo mã bài), rồi đẩy bản đã gộp lên.
      Bài hoặc đợt đã xoá trên máy này (có trong lần đồng bộ trước nhưng nay không còn) không bị kéo lại. */
-  async function syncRun(force) {
+  async function syncRun(force, mode) {
+    mode = mode || 'push';
     if (SYNC.busy || !syncOk() || navigator.onLine === false) return;
     if (!force && Date.now() - (SYNC.ran || 0) < 15000) return;
     SYNC.ran = Date.now();
@@ -10341,7 +10343,7 @@ function renderPhoto(sheetImg, cfg, marks, o) {
     syncBar();
     try {
       syncMsg('Đang đồng bộ…');
-      const j = await syncCall({ action: 'load' });
+      const j = mode === 'push' ? { data: '' } : await syncCall({ action: 'load' });
       let R = null;
       if (j.data) {
         try {
@@ -10351,7 +10353,7 @@ function renderPhoto(sheetImg, cfg, marks, o) {
         }
         if (!R || !R.lists || !Array.isArray(R.lists.items) || !Array.isArray(R.results)) throw new Error('Dữ liệu online không đúng định dạng.');
       }
-      const K = syncKnown();
+      const K = mode === 'pull' ? { r: new Set(), l: new Set() } : syncKnown();
       let addL = 0,
         addR = 0;
       if (R) {
@@ -10405,7 +10407,7 @@ function renderPhoto(sheetImg, cfg, marks, o) {
       const data = JSON.stringify({ v: 1, savedAt: Date.now(), lists: lists, results: results }),
         cmp = JSON.stringify({ v: 1, lists: lists, results: results }),
         hs = syncHash(cmp);
-      if (hs !== SYNC.hash || addL || addR || !R) {
+      if (hs !== SYNC.hash || addL || addR || (mode !== 'push' && !R)) {
         syncMsg('Đang lưu lên Google Sheet…');
         await syncCall({ action: 'save', data: data, tables: syncTables() });
         SYNC.hash = hs;
@@ -10414,7 +10416,7 @@ function renderPhoto(sheetImg, cfg, marks, o) {
       let ni = 0;
       if (SYNC.c.img) {
         ni += await syncImages(true);
-        ni += await syncImages(false);
+        if (mode !== 'push') ni += await syncImages(false);
       }
       LS.set('omr.sync.known', {
         r: results.map(function (r) {
@@ -10427,7 +10429,7 @@ function renderPhoto(sheetImg, cfg, marks, o) {
       SYNC.last = Date.now();
       LS.set('omr.sync.last', SYNC.last);
       SYNC.err = false;
-      syncMsg('Đã đồng bộ ' + results.length + ' bài, ' + lists.items.length + ' đợt' + (addR || addL ? ' (nhận thêm ' + addL + ' đợt, ' + addR + ' bài)' : '') + (ni ? ', ' + ni + ' ảnh' : '') + '.');
+      syncMsg((mode === 'pull' ? 'Đã tải lại: ' : 'Đã lưu online ') + results.length + ' bài, ' + lists.items.length + ' đợt' + (addR || addL ? ' (nhận thêm ' + addL + ' đợt, ' + addR + ' bài)' : '') + (ni ? ', ' + ni + ' ảnh' : '') + '.');
       if (addL || addR) {
         if (homeUI && document.body.classList.contains('in-home')) renderHome();
         else {
@@ -10478,12 +10480,12 @@ function renderPhoto(sheetImg, cfg, marks, o) {
         '> Kèm ảnh bài thi (lưu vào Google Drive)</label><div class="actions"><button type="button" class="btn primary syncbtn" id="syConn">Kết nối và đồng bộ</button></div>';
     } else {
       h +=
-        '<p class="hint">Đã kết nối. Ứng dụng tự đồng bộ hai chiều: bài mới được lưu lên Google Sheet và dữ liệu có trên Sheet mà máy chưa có sẽ tự tải về.</p>' +
+        '<p class="hint">Đã kết nối. Bài chấm, đáp án và danh sách lớp tự lưu lên Google Sheet (chỉ chiều lên), không cần bấm gì thêm.</p>' +
         '<div class="sykv"><span>Địa chỉ</span><b>…' +
         esc(SYNC.c.url.slice(-22)) +
-        '</b></div><label class="chk"><input type="checkbox" id="syImg"' +
+        '</b><button type="button" class="btn small ghost" id="syChg">Đổi địa chỉ</button></div><label class="chk"><input type="checkbox" id="syImg"' +
         (SYNC.c.img ? ' checked' : '') +
-        '> Kèm ảnh bài thi</label><div class="actions"><button type="button" class="btn primary syncbtn" id="syNow">Đồng bộ ngay</button></div><div class="actions"><button type="button" class="btn small ghost danger" id="syOff">Ngắt kết nối</button></div>';
+        '> Kèm ảnh bài thi</label><div class="actions"><button type="button" class="btn small ghost syncbtn" id="syPullBtn">Tải lại dữ liệu từ Google Sheet</button></div><p class="hint">Chỉ dùng khi đổi máy hoặc mất dữ liệu: bổ sung vào máy các đợt, bài và ảnh có trên Sheet mà máy chưa có. Không xoá gì trên máy.</p>';
     }
     return h + '<div id="syncMsg" class="syncmsg' + (SYNC.err ? ' err' : '') + '">' + esc(SYNC.msg) + '</div></div>';
   }
@@ -10539,37 +10541,57 @@ function renderPhoto(sheetImg, cfg, marks, o) {
         SYNC.hash = '';
         SYNC.err = false;
         draw();
-        await syncRun(true);
+        await syncRun(true, 'full');
         const mm = $('#syncMsg');
         if (mm) {
           mm.textContent = SYNC.msg;
           mm.className = 'syncmsg' + (SYNC.err ? ' err' : '');
         }
       };
-    if (g('#syNow'))
-      g('#syNow').onclick = function () {
-        syncRun(true);
-      };
-    if (g('#syOff'))
-      g('#syOff').onclick = function () {
-        if (!SYNC.off) {
-          SYNC.off = true;
-          this.textContent = 'Chạm lần nữa để ngắt (dữ liệu trên máy và trên Sheet vẫn giữ)';
+    if (g('#syChg'))
+      g('#syChg').onclick = function () {
+        if (!SYNC.chg) {
+          SYNC.chg = true;
+          this.textContent = 'Chạm lần nữa';
           setTimeout(function () {
-            SYNC.off = false;
-            const b = $('#syOff');
-            if (b) b.textContent = 'Ngắt kết nối';
+            SYNC.chg = false;
+            const b = $('#syChg');
+            if (b) b.textContent = 'Đổi địa chỉ';
           }, 4000);
           return;
         }
-        SYNC.off = false;
+        SYNC.chg = false;
         SYNC.c.url = '';
         SYNC.c.tok = '';
         syncSaveCfg();
         LS.set('omr.sync.known', { r: [], l: [] });
+        LS.set('omr.sync.hash', '');
+        SYNC.hash = '';
         SYNC.msg = '';
         SYNC.err = false;
         draw();
+        syncBar();
+      };
+    if (g('#syPullBtn'))
+      g('#syPullBtn').onclick = function () {
+        if (!SYNC.off) {
+          SYNC.off = true;
+          this.textContent = 'Chạm lần nữa để tải lại';
+          setTimeout(function () {
+            SYNC.off = false;
+            const b = $('#syPullBtn');
+            if (b) b.textContent = 'Tải lại dữ liệu từ Google Sheet';
+          }, 4000);
+          return;
+        }
+        SYNC.off = false;
+        syncRun(true, 'pull').then(function () {
+          const mm = $('#syncMsg');
+          if (mm) {
+            mm.textContent = SYNC.msg;
+            mm.className = 'syncmsg' + (SYNC.err ? ' err' : '');
+          }
+        });
       };
   }
   function showHome() {
