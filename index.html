@@ -3246,7 +3246,7 @@ function scanSheet(g, w, h, L, cfg, HB, thr, ga) {
     return p - q;
   });
   const noise = second.length ? second[Math.floor(second.length / 2)] : 0;
-  thr = Math.max(thr, 2.2 * noise);
+  thr = Math.max(thr, (thr < 0.08 ? 1.6 + thr * 7.5 : 2.2) * noise);
   let marked = 0,
     seen = 0;
   const p1 = [],
@@ -4393,7 +4393,7 @@ function renderPhoto(sheetImg, cfg, marks, o) {
         p2e: !!c.p2e,
         hw: c.hw !== false,
         pv: !!c.pv,
-        thr: c.td ? Math.max(0.08, Math.min(0.7, +c.thr || 0.08)) : 0.08,
+        thr: c.td ? Math.max(0.03, Math.min(0.7, +c.thr || 0.08)) : 0.08,
         td: 1,
         thrs: c.td && c.thrs && typeof c.thrs === 'object' ? c.thrs : {},
         structs: c.structs && typeof c.structs === 'object' ? c.structs : {},
@@ -4865,7 +4865,7 @@ function renderPhoto(sheetImg, cfg, marks, o) {
       'tô</label><span class="mono" id="thrVal">' +
       Math.round(cfg.thr * 100) +
       '%</span></div>' +
-      '<input id="thrIn" type="range" min="8" max="60" step="1" value="' +
+      '<input id="thrIn" type="range" min="3" max="60" step="1" value="' +
       Math.round(cfg.thr * 100) +
       '"><div class="range-lbls"><span>Nhạy, nhận cả nét mờ</span><span>Chặt, chỉ nhận ô tô ' +
       'đậm</span></div></div>';
@@ -7287,6 +7287,38 @@ function renderPhoto(sheetImg, cfg, marks, o) {
   };
   /* Tìm cột số báo danh, họ tên, lớp trong bảng (dòng tiêu đề nằm trong 15 dòng đầu); nếu không có tiêu đề thì lấy
      cột 1 = số báo danh, cột 2 = họ tên, cột 3 = lớp. */
+  /* Excel hay tự đổi lớp dạng "10/1" thành ngày. Đổi các ô kiểu ngày về lại chữ như đang hiển thị trong Excel
+     (10/1/2025 hoặc 10-Jan thành "10/1"). */
+  function rosterDates(wb) {
+    const SSF = window.XLSX.SSF;
+    wb.SheetNames.forEach(function (n) {
+      const ws = wb.Sheets[n];
+      Object.keys(ws).forEach(function (a) {
+        if (a.charAt(0) === '!') return;
+        const c = ws[a];
+        if (!c || c.t !== 'n' || !c.z || typeof c.z !== 'string') return;
+        let isD = false;
+        try {
+          isD = SSF && SSF.is_date ? SSF.is_date(c.z) : /[dmy]/i.test(c.z.replace(/"[^"]*"/g, ''));
+        } catch (e) {
+          isD = false;
+        }
+        if (!isD) return;
+        let d = null;
+        try {
+          d = SSF.parse_date_code(c.v);
+        } catch (e) {
+          d = null;
+        }
+        if (!d) return;
+        const w = String(c.w || ''),
+          m = w.match(/^(\d{1,2})[\/.\-](\d{1,2})(?:[\/.\-]\d+)?$/);
+        c.t = 's';
+        c.v = m ? +m[1] + '/' + +m[2] : d.d + '/' + d.m;
+        c.w = c.v;
+      });
+    });
+  }
   function parseRoster(rows) {
     rows = (rows || []).filter(function (r) {
       return (
@@ -7451,7 +7483,8 @@ function renderPhoto(sheetImg, cfg, marks, o) {
           };
           return;
         }
-        const wb = window.XLSX.read(await file.arrayBuffer(), { type: 'array' });
+        const wb = window.XLSX.read(await file.arrayBuffer(), { type: 'array', cellNF: true });
+        rosterDates(wb);
         let best = null;
         for (let i = 0; i < wb.SheetNames.length; i++) {
           const r = parseRoster(
