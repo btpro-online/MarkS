@@ -6216,7 +6216,7 @@ function renderPhoto(sheetImg, cfg, marks, o) {
           fmt(g.max) +
           ' điểm' +
           (s.matched ? '' : ' (chưa khớp mã đề, dùng đáp án đang chọn)') +
-          ' · Chạm để xem lại';
+          ' · Chạm để xem bài';
         scan = s;
         s.saved = true;
         lvShowScore({ scan: s, g: g });
@@ -6424,10 +6424,13 @@ function renderPhoto(sheetImg, cfg, marks, o) {
   $('#lvClose').addEventListener('click', lvStop);
   $('#lvResNext').addEventListener('click', lvHideResult);
   $('#lvLast').addEventListener('click', function () {
-    if (!LV.lastRes) return;
+    if (!LV.lastRes || !LV.lastRes.s.resId) return;
+    const id = LV.lastRes.s.resId;
+    lvStop();
     try {
-      lvShowResult(LV.lastRes.s, LV.lastRes.g, true);
+      showTab('res');
     } catch (e) {}
+    openEdit(id);
   });
   $('#lvCont').addEventListener('change', lvSaveOpts);
   $('#lvSnd').addEventListener('change', lvSaveOpts);
