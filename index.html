@@ -1986,6 +1986,7 @@ const SHEET_H = {
   SBD_X: [],
   MD_X: [],
   ID_Y: [],
+  MIDB: [[595.5, 481.5]],
   MDBOX: [1037, 21, 70, 44],
   MDN: 4,
   DIGH: 15,
@@ -2851,10 +2852,23 @@ function ringScore(g, w, h, H, ref, tol) {
   return n ? tot / n : 0;
 }
 function midHits(H, P, cands) {
-  if (!SHEET.bands || !cands) return 0;
-  const ppm = dist(P[0], P[1]) / (CORNERS[1][0] - CORNERS[0][0]),
-    tol = 3.5 * ppm * K;
+  if (!cands) return 0;
+  const ppm = dist(P[0], P[1]) / (CORNERS[1][0] - CORNERS[0][0]);
   let k = 0;
+  /* Ô neo giữa mép dưới (phiếu H): chỉ có ở đúng chiều phiếu, nên là bằng chứng nhận hướng rất chắc */
+  if (SHEET.MIDB) {
+    const tolB = 7 * ppm * K;
+    SHEET.MIDB.forEach(function (m) {
+      const pr = applyH(H, m[0], m[1]);
+      for (let j = 0; j < cands.length; j++)
+        if (Math.hypot(cands[j].cx - pr[0], cands[j].cy - pr[1]) < tolB) {
+          k++;
+          break;
+        }
+    });
+  }
+  if (!SHEET.bands) return k;
+  const tol = 3.5 * ppm * K;
   for (let i = 1; i < MARK_ROWS.length - 1; i++)
     for (let s = 0; s < 2; s++) {
       const m = MARK_ROWS[i][s],
@@ -2888,7 +2902,7 @@ function orient(g, w, h, pts, cands, tol) {
           : SHEET.SPOT
             ? spotScore(g, w, h, H, ref)
             : barScore(g, w, h, H, ref);
-    found.push({ H: H, P: P, bar: bs + 0.1 * mid, raw: bs, mid: mid, ref: ref });
+    found.push({ H: H, P: P, bar: bs + (SHEET.MIDB ? 0.3 : 0.1) * mid, raw: bs, mid: mid, ref: ref });
   }
   if (!found.length) return null;
   found.sort(function (a, b) {
@@ -2897,6 +2911,7 @@ function orient(g, w, h, pts, cands, tol) {
   const best = found[0],
     second = found[1];
   if (SHEET.ORIENT === 'rings') {
+    if (SHEET.MIDB && best.mid > 0 && (!second || best.mid > second.mid)) return best;
     if (best.raw < 0.05) return null;
     if (second && best.raw - second.raw < 0.03) return null;
     return best;
